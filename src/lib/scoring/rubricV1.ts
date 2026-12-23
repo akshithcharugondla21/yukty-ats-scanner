@@ -272,14 +272,32 @@ function scoreRoleAlignmentCategory(resume: ParsedResume, jd: ParsedJobDescripti
         });
       }
     } else {
-      // Generic token overlap against JD job title
+      // Dynamic universal token overlap & seniority check for any target JD role
       const titleTokens = targetTitleLower
         .split(/\W+/)
-        .filter((w) => w.length > 2 && !['junior', 'senior', 'lead', 'fictional', 'test', 'role'].includes(w));
-      const matched = titleTokens.filter((t) => resumeHeadText.includes(t));
+        .filter(
+          (w) =>
+            w.length > 1 &&
+            !['junior', 'senior', 'lead', 'staff', 'principal', 'fictional', 'test', 'role', 'position', 'the', 'and', 'for'].includes(w)
+        );
+      const matched = titleTokens.filter((t) => new RegExp(`\\b${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(resumeHeadText));
       const ratio = titleTokens.length > 0 ? matched.length / titleTokens.length : 1;
       titleScore = round2(4 * ratio);
-      if (ratio < 1) {
+
+      // Check seniority mismatch if JD explicitly requires Senior/Lead/Staff while resume only frames intern/entry-level
+      const jdNeedsSenior = jd.seniority === 'senior';
+      const resumeLooksFresherOnly =
+        /\b(intern|internship|entry[- ]level|fresher|student)\b/i.test(resumeHeadText) &&
+        !/\b(senior|lead|staff|principal|manager|architect)\b/i.test(resumeHeadText);
+      if (jdNeedsSenior && resumeLooksFresherOnly) {
+        titleScore = Math.max(0.5, round2(titleScore - 1.25));
+        deductions.push({
+          amount: 1.25,
+          reason: `Seniority gap: JD targets "${jd.jobTitle}" while resume frames entry-level/internship scope.`,
+          evidence: 'Resume header/experience reflects internship or entry-level framing without senior/lead tenure.',
+          location: 'Summary / Experience',
+        });
+      } else if (ratio < 1) {
         deductions.push({
           amount: round2(4 - titleScore),
           reason: `Partial alignment with JD title "${jd.jobTitle}".`,
@@ -295,6 +313,7 @@ function scoreRoleAlignmentCategory(resume: ParsedResume, jd: ParsedJobDescripti
   // Relevant summary (3)
   let summaryScore = 3;
   const summarySec = resume.sections.find((s) => s.type === 'summary');
+  const summaryWords = summarySec ? summarySec.lines.join(' ').trim().split(/\s+/).filter(Boolean).length : 0;
   if (!summarySec || summarySec.lines.length === 0) {
     summaryScore = 0;
     deductions.push({
@@ -304,8 +323,17 @@ function scoreRoleAlignmentCategory(resume: ParsedResume, jd: ParsedJobDescripti
       location: 'Top of resume',
     });
     improvementActions.push('Add a focused 2–3 sentence Professional Summary aligned with the target role.');
+  } else if (summaryWords < 10) {
+    summaryScore = 1.5;
+    deductions.push({
+      amount: 1.5,
+      reason: 'Professional Summary is too brief to anchor role fit and core capabilities.',
+      evidence: `"${summarySec.lines.join(' ')}" (${summaryWords} words).`,
+      location: summarySec.heading,
+    });
+    improvementActions.push('Expand your Professional Summary to 2–3 focused lines covering target role and primary tools.');
   } else {
-    evidence.push(`Summary aligns core backend stack and entry-level scope (${summarySec.lines.length} lines).`);
+    evidence.push(`Summary aligns core stack and scope cleanly (${summarySec.lines.length} lines, ${summaryWords} words).`);
   }
 
   // Role-context evidence (3)
@@ -456,83 +484,86 @@ function scoreExperienceCategory(
     }
   }
 
-  // 2. Demonstrated tools/methods (4)
-  // Verify required hard skills are demonstrated in Experience/Projects/Coursework,
-  // and track skills-only preferred listings (e.g., AWS Fundamentals, CI/CD Fundamentals).
+  // 2. Demonstrated tools/methods (4) — Dynamic LinkedIn-style verification across ALL enabled JD required skills
   let toolsEarned = 4;
   const skillsSec = resume.sections.find((s) => s.type === 'skills');
   const eduSecText = resume.sections.find((s) => s.type === 'education')?.lines.join(' ') ?? '';
-  const skillsOnlyTerms: string[] = [];
+  const certSecText = resume.sections.find((s) => s.type === 'certifications')?.lines.join(' ') ?? '';
+  const appliedCorpus = `${practicalText}\n${eduSecText}\n${certSecText}`;
+  const skillsText = skillsSec?.lines.join(' ') ?? '';
 
-  if (skillsSec) {
-    const skillChecks: { label: string; regex: RegExp; appliedRegex: RegExp; isRequired: boolean }[] = [
-      { label: 'Python', regex: /\bpython\b/i, appliedRegex: /\bpython\b/i, isRequired: true },
-      { label: 'Flask', regex: /\bflask\b/i, appliedRegex: /\bflask\b/i, isRequired: true },
-      { label: 'PostgreSQL', regex: /\bpostgresql\b/i, appliedRegex: /\bpostgresql\b/i, isRequired: true },
-      { label: 'Data Structures', regex: /data\s+structures/i, appliedRegex: /data\s+structures|algorithm|hash\s*map|tree|graph|queue|stack/i, isRequired: true },
-      { label: 'AWS / Cloud Deployment', regex: /\baws\b|cloud deployment/i, appliedRegex: /\baws\b|\bec2\b|\bs3\b|\blambda\b|cloud\s+deployment/i, isRequired: false },
-      { label: 'CI/CD', regex: /ci\/cd/i, appliedRegex: /ci\/cd|github\s+actions|pipeline/i, isRequired: false },
-    ];
-    for (const chk of skillChecks) {
-      const inSkills = chk.regex.test(skillsSec.lines.join(' '));
-      const inApplied = chk.appliedRegex.test(`${practicalText} ${eduSecText}`);
-      if (inSkills && !inApplied) {
-        if (chk.isRequired) {
-          skillsOnlyTerms.push(chk.label);
-        }
+  const skillsOnlyTerms: string[] = [];
+  const preferredSkillsOnly: string[] = [];
+
+  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const termPresentIn = (haystack: string, candidates: string[], excludeTerms: string[] = []) => {
+    let cleaned = haystack;
+    for (const ex of excludeTerms) {
+      if (!ex.trim()) continue;
+      cleaned = cleaned.replace(new RegExp(`(?<![a-z0-9+#.])${escapeRe(ex.trim())}(?![a-z0-9+#.])`, 'gi'), ' ');
+    }
+    return candidates.some((c) => {
+      const trimmed = c.trim();
+      if (!trimmed) return false;
+      return new RegExp(`(?<![a-z0-9+#.])${escapeRe(trimmed)}(?![a-z0-9+#.])`, 'i').test(cleaned);
+    });
+  };
+
+  for (const req of jd.requirements.filter((r) => r.enabled)) {
+    if (req.category !== 'required_skill' && req.category !== 'preferred_skill') continue;
+    const candidates = Array.from(new Set([req.term, ...req.aliases]));
+    const inSkills = skillsText ? termPresentIn(skillsText, candidates, req.excludeTerms) : false;
+    const inApplied = termPresentIn(appliedCorpus, candidates, req.excludeTerms);
+    if (inSkills && !inApplied) {
+      if (req.category === 'required_skill') {
+        skillsOnlyTerms.push(req.term);
+      } else {
+        preferredSkillsOnly.push(req.term);
       }
     }
   }
 
-  const preferredSkillsOnly: string[] = [];
-  if (skillsSec) {
-    if (/\baws\b/i.test(skillsSec.lines.join(' ')) && !/\baws\b|\bec2\b|\bs3\b/i.test(practicalText)) {
-      preferredSkillsOnly.push('AWS');
-    }
-    if (/ci\/cd/i.test(skillsSec.lines.join(' ')) && !/ci\/cd|github\s+actions|pipeline/i.test(practicalText)) {
-      preferredSkillsOnly.push('CI/CD');
-    }
-  }
-
   if (skillsOnlyTerms.length > 0) {
-    const pen = Math.min(1.5, round2(skillsOnlyTerms.length * 0.5));
+    const pen = Math.min(2.0, round2(skillsOnlyTerms.length * 0.5));
     toolsEarned = round2(4 - pen);
     deductions.push({
       amount: pen,
-      reason: `Required skills listed without applied demonstration in Experience, Projects, or Coursework: ${skillsOnlyTerms.join(', ')}.`,
-      evidence: `Present in TECHNICAL SKILLS (${skillsOnlyTerms.join(', ')}) without applied usage evidence.`,
+      reason: `Required JD skills listed only in Skills without applied proof in Experience, Projects, or Coursework: ${skillsOnlyTerms.join(', ')}.`,
+      evidence: `Present in ${skillsSec?.heading ?? 'SKILLS'} (${skillsOnlyTerms.join(', ')}) without applied usage bullets.`,
       location: 'TECHNICAL SKILLS vs EXPERIENCE/PROJECTS',
     });
     improvementActions.push(
-      `Add concrete project or internship bullets demonstrating ${skillsOnlyTerms.join(', ')}.`
+      `Add concrete Experience or Project bullets demonstrating ${skillsOnlyTerms.join(', ')}.`
     );
   } else {
-    evidence.push('All required technical skills (Python, Flask, PostgreSQL, SQL, Git, unit testing, debugging, data structures) are backed by Experience, Projects, or Coursework.');
+    evidence.push('All matched required JD skills are backed by applied evidence in Experience, Projects, or Coursework.');
   }
 
   if (preferredSkillsOnly.length > 0) {
     improvementActions.push(
-      `Preferred skills (${preferredSkillsOnly.join(', ')}) appear only in Technical Skills as "Fundamentals" — add a cloud deployment or CI pipeline example if you have one.`
+      `Preferred JD skills (${preferredSkillsOnly.join(', ')}) appear only in Technical Skills — add practical project/deployment examples where true.`
     );
   }
 
-  // 3. Recency/context (2)
+  // 3. Recency/context (2) — Dynamic year check relative to current calendar year
   let recencyEarned = 2;
+  const currentYear = new Date().getFullYear();
+  const recentYearsRe = new RegExp(`\\b(${currentYear - 1}|${currentYear}|${currentYear + 1}|Present|Current|Ongoing)\\b`, 'i');
   if (resume.datesFound.length === 0) {
     recencyEarned = 0.5;
     deductions.push({
       amount: 1.5,
-      reason: 'No dates found on experience or education entries to establish recency.',
+      reason: 'No dates found on experience or education entries to establish timeline recency.',
       evidence: '0 date ranges parsed.',
       location: 'Experience / Education',
     });
   } else {
-    const has2025Or2026 = resume.datesFound.some((d) => /2025|2026|2027|Present/i.test(d.raw));
-    if (!has2025Or2026) {
+    const hasRecent = resume.datesFound.some((d) => recentYearsRe.test(d.raw));
+    if (!hasRecent) {
       recencyEarned = 1.25;
       deductions.push({
         amount: 0.75,
-        reason: 'Most recent dated entry is older than 2025.',
+        reason: `Most recent dated entry is older than ${currentYear - 1}.`,
         evidence: resume.datesFound.map((d) => d.raw).join(', '),
         location: 'Dates',
       });
@@ -541,17 +572,22 @@ function scoreExperienceCategory(
     }
   }
 
-  // 4. Evidence quality (3)
+  // 4. Evidence quality (3) — Broad domain-agnostic boilerplate detection
   let evidenceQual = 3;
   if (!jd.acceptsInternshipsAndProjects && !expSection) {
     evidenceQual = 1;
+    deductions.push({
+      amount: 2.0,
+      reason: 'Role expects formal work experience, while extracted resume lacks a Work Experience section.',
+      evidence: 'Only non-employment sections found for non-fresher JD.',
+      location: 'Experience',
+    });
   } else {
-    // Check for generic/vague boilerplate phrases inside experience/project bullets
     const expProjectBullets = resume.bullets.filter(
       (b) => b.section === 'experience' || b.section === 'internship' || b.section === 'projects'
     );
     const vagueBullets = expProjectBullets.filter((b) =>
-      /for efficient data management|application reliability|implemented corrective solutions|for project maintenance|consistent development environments/i.test(
+      /(?:for efficient data management|application reliability|implemented corrective solutions|for project maintenance|consistent development environments|\b(?:various|multiple)\s+(?:tasks|projects|features)\b|day-to-day activities|responsible for handling)/i.test(
         b.text
       )
     );
@@ -564,10 +600,10 @@ function scoreExperienceCategory(
         location: expSection?.heading ?? 'WORK EXPERIENCE',
       });
       improvementActions.push(
-        'Replace generic phrases ("efficient data management", "application reliability") with specific schema details, test frameworks, or verified behavior.'
+        'Replace generic phrases ("efficient data management", "application reliability", "various tasks") with specific tools, test coverage, or verified deliverables.'
       );
     } else {
-      evidence.push('Internships, academic projects, and relevant coursework properly credited for entry-level role.');
+      evidence.push('Experience, internships, projects, and relevant coursework support target scope cleanly.');
     }
   }
 
@@ -770,59 +806,59 @@ function scoreAchievementsCategory(
 
   // 1. Action / ownership (2)
   const weakVerbCount = bullets.filter((b) =>
-    /^(Used|Performed|Helped|Assisted|Worked\s+on|Responsible\s+for)\b/i.test(b.text)
+    /^(Used|Performed|Helped|Assisted|Worked\s+on|Responsible\s+for|Tasked\s+with|Handled|Did|Made|Got)\b/i.test(b.text)
   ).length;
   const actionEarned = weakVerbCount <= 1 ? 2 : Math.max(0.5, round2(2 - (weakVerbCount - 1) * 0.25));
   if (weakVerbCount > 1) {
     deductions.push({
       amount: round2(((2 - actionEarned) / 10) * weight),
-      reason: `${weakVerbCount} bullets open with weak or passive verbs ("Used", "Performed").`,
+      reason: `${weakVerbCount} bullets open with weak or passive verbs ("Used", "Performed", "Worked on", etc.).`,
       evidence: bullets
-        .filter((b) => /^(Used|Performed|Helped|Assisted)\b/i.test(b.text))
+        .filter((b) => /^(Used|Performed|Helped|Assisted|Worked\s+on|Responsible\s+for|Handled|Did|Made)\b/i.test(b.text))
         .map((b) => `"${b.text}"`)
         .join(' | '),
       location: 'WORK EXPERIENCE',
     });
-    improvementActions.push('Replace "Used" / "Performed" with stronger engineering verbs ("Containerized", "Managed", "Authored").');
+    improvementActions.push('Replace weak openers ("Used" / "Worked on" / "Performed") with strong engineering/domain verbs ("Architected", "Containerized", "Managed", "Authored").');
   } else {
-    evidence.push('Experience and project bullets predominantly open with active engineering verbs.');
+    evidence.push('Experience and project bullets predominantly open with active ownership verbs.');
   }
 
-  // 2. Task / context (2)
-  const hasDomainContext = bullets.some((b) =>
-    /task-management\s+service|task\s+creation|financial\s+transactions|monthly\s+summaries/i.test(b.text)
-  );
+  // 2. Task / context (2) — Universal domain specificity check across any role
+  const avgBulletWords = bullets.reduce((acc, b) => acc + b.text.split(/\s+/).filter(Boolean).length, 0) / bullets.length;
+  const thinBulletsCount = bullets.filter((b) => b.text.split(/\s+/).filter(Boolean).length < 6).length;
   const expBulletsLackContext = bullets.some((b) =>
     /^Developed Python-based backend applications using Flask and REST API architecture\.?$/i.test(b.text)
   );
-  const taskEarned = hasDomainContext && !expBulletsLackContext ? 2 : 1.5;
-  if (expBulletsLackContext) {
+  let taskEarned = 2;
+  if (expBulletsLackContext || avgBulletWords < 7 || thinBulletsCount > Math.floor(bullets.length * 0.4)) {
+    taskEarned = 1.5;
     deductions.push({
       amount: round2((0.5 / 10) * weight),
-      reason: 'Internship bullets omit product/system domain context (what service or application was built).',
-      evidence: '"Developed Python-based backend applications using Flask and REST API architecture."',
+      reason: expBulletsLackContext
+        ? 'Internship bullets omit product/system domain context (what service or application was built).'
+        : 'Several bullets are too brief to explain product scope, user task, or system context.',
+      evidence: expBulletsLackContext
+        ? '"Developed Python-based backend applications using Flask and REST API architecture."'
+        : `Average bullet length: ${avgBulletWords.toFixed(1)} words (${thinBulletsCount} short bullets <6 words).`,
       location: 'WORK EXPERIENCE',
     });
-    improvementActions.push('Specify the application or service built during the internship (without inventing unverified claims).');
+    improvementActions.push('Specify the application, workflow, or product scope in each bullet (without inventing unverified claims).');
   }
 
-  // 3. Method / tools (2)
-  const methodRatio =
-    bullets.filter((b) =>
-      /\b(Python|Flask|PostgreSQL|SQL|REST|Git|GitHub|Docker|Postman|logs|unit\s+test|exception|README|validation|code\s+reviews|backend\s+routes|API\s+routes|API\s+request|setup\s+documentation|pull\s+requests)\b/i.test(
-        b.text
-      )
-    ).length / bullets.length;
+  // 3. Method / tools (2) — Universal tools, frameworks & practices detection across domains
+  const methodRe =
+    /\b(Python|Flask|Django|FastAPI|PostgreSQL|MySQL|SQL|SQLite|MongoDB|Redis|REST|RESTful|GraphQL|React|Next\.js|TypeScript|JavaScript|Java|Spring|Node\.js|Express|Go|Rust|Kotlin|Swift|Flutter|Git|GitHub|GitLab|Docker|Kubernetes|Terraform|AWS|Azure|GCP|Postman|CI\/CD|Linux|Playwright|Cypress|Jest|Vitest|Pytest|Pandas|NumPy|Spark|Airflow|Snowflake|BigQuery|Tableau|Power BI|Figma|Agile|Scrum|logs|unit\s+test\w*|regression|exception|validation|authentication|OAuth|JWT|README|documentation|code\s+reviews|backend\s+routes|API\s+routes|API\s+endpoints?|pull\s+requests|automation|pipeline|dashboard)\b/i;
+  const methodRatio = bullets.filter((b) => methodRe.test(b.text)).length / bullets.length;
   const methodEarned = methodRatio >= 0.8 ? 2 : round2(methodRatio * 2.5);
   evidence.push(`${Math.round(methodRatio * 100)}% of bullets explicitly name concrete tools or engineering methods.`);
 
   // 4. Outcome / impact (3) — Never invent metrics!
-  // Check both numeric metrics AND concrete verifiable functional deliverables vs vague boilerplate
-  const metricRegex = /\b\d+(?:\.\d+)?\s*(?:%|ms|s|x|endpoints?|routes?|tables?|tests?|users?|queries|bugs?)\b/i;
+  const metricRegex = /(?:\b\d+(?:\.\d+)?\s*(?:%|x\b|ms\b|s\b|sec|hrs?|hours?|days?|users?|clients?|requests?|endpoints?|routes?|tables?|tests?|queries|bugs?|records?|pipelines?|pages?)|[$₹€£]\s*\d+(?:[.,]\d+)?[kKmMbB]?\b)/i;
   const concreteDeliverableRegex =
-    /(?:supporting\s+task\s+creation|monthly\s+summaries|for\s+a\s+task-management\s+service|documented\s+endpoint\s+behavior|documented\s+endpoints\s+in\s+a\s+readme|committed\s+fixes\s+through\s+git\s+branches)/i;
+    /(?:supporting\s+\w+|monthly\s+summaries|for\s+a\s+\w+(?:-\w+)*\s+service|documented\s+endpoint|documented\s+endpoints\s+in\s+a\s+readme|committed\s+fixes\s+through|reducing|improving|increasing|cutting|automating|streamlining|resulting\s+in|to\s+deliver|invalid\s+inputs\s+and\s+error)/i;
   const vagueOutcomeRegex =
-    /(?:for\s+efficient\s+data\s+management|application\s+reliability|implemented\s+corrective\s+solutions|consistent\s+development\s+environments|for\s+project\s+maintenance)/i;
+    /(?:for\s+efficient\s+data\s+management|application\s+reliability|implemented\s+corrective\s+solutions|consistent\s+development\s+environments|for\s+project\s+maintenance|\b(?:various|multiple)\s+(?:tasks|projects|features)\b)/i;
 
   const metricBullets = bullets.filter((b) => metricRegex.test(b.text)).length;
   const concreteBullets = bullets.filter((b) => concreteDeliverableRegex.test(b.text)).length;
@@ -842,7 +878,7 @@ function scoreAchievementsCategory(
       location: 'WORK EXPERIENCE & PROJECTS',
     });
     improvementActions.push(
-      'Ask yourself and add real, truthful scope where known (e.g., how many REST endpoints, database tables, or unit test cases were implemented — never invent numbers).'
+      'Ask yourself and add real, truthful scope where known (e.g., latency reduced, endpoint count, test coverage %, or users served — never invent numbers).'
     );
   } else if (metricBullets === 0 && concreteBullets < Math.ceil(bullets.length * 0.35)) {
     outcomeEarned = 2.0;
@@ -852,6 +888,8 @@ function scoreAchievementsCategory(
       evidence: `0 of ${bullets.length} bullets include concrete scope/metrics.`,
       location: 'Experience / Projects',
     });
+  } else if (metricBullets >= 2) {
+    evidence.push(`${metricBullets} bullet(s) quantify verified engineering or business outcomes with measurable figures.`);
   } else {
     evidence.push('Bullets pair technical tasks with concrete deliverables.');
   }

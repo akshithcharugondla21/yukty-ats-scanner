@@ -190,4 +190,60 @@ Relevant Coursework: Data Structures, Database Management Systems`
     expect(getScoreLabel(85)).toBe('Very strong match');
     expect(getScoreLabel(100)).toBe('Very strong match');
   });
+
+  it('catches Grammarly-style writing issues (typos, passive voice, first-person, past-role present tense, run-on bullets)', () => {
+    const draft = parseResumeText(
+      `MAYA LIN
+maya@example.com | +1 555 222 3344
+SUMMARY
+I am definately a team player with strong seperate backend skils.
+EXPERIENCE
+Software Engineer | Acme Corp | Jan 2022 – Dec 2023
+• Builds scalable microservices that were developed by me across my team while coordinating extensive cross-functional deliverables, integration checkpoints, production monitoring alerts, deployment reviews, documentation updates, and stakeholder alignment meetings every single week.
+EDUCATION
+B.S. in Computer Science | 2018 – 2022`
+    );
+    const jd = parseJobDescription('Required: Python, Microservices\nResponsibilities: build services');
+    const report = evaluateResumeWithRubricV1(draft, jd, '2026-12-23T00:00:00.000Z');
+    const types = new Set(report.grammarIssues.map((g) => g.issueType));
+
+    expect(types.has('Spelling')).toBe(true);
+    expect(types.has('Professional Tone / Redundancy')).toBe(true);
+    expect(types.has('Grammar / Fragment')).toBe(true);
+    expect(types.has('Tense / Consistency')).toBe(true);
+    expect(types.has('Clarity & Conciseness')).toBe(true);
+  });
+
+  it('enforces LinkedIn-style dynamic skills-in-experience verification and seniority matching on non-Python JDs', () => {
+    const skillsDumped = parseResumeText(
+      `SAMIR KHAN
+samir@example.com | +1 555 909 1122
+SUMMARY
+Entry-level intern exploring frontend UI templates.
+TECHNICAL SKILLS
+Frontend: React, TypeScript, Next.js, GraphQL
+INTERNSHIP EXPERIENCE
+Web Intern | Startup Studio | Jan 2026 – Apr 2026
+• Built basic static HTML pages and CSS styling templates.
+EDUCATION
+Bachelor of Technology in Computer Science | 2022 – 2026`
+    );
+    const seniorFrontendJd = parseJobDescription(
+      `Job Title: Senior Frontend Engineer
+Required: React, TypeScript, Next.js, GraphQL
+Responsibilities: architect accessible web applications and collaborate with a team
+Education: Bachelor's degree in Computer Science`
+    );
+    const report = evaluateResumeWithRubricV1(skillsDumped, seniorFrontendJd, '2026-12-23T00:00:00.000Z');
+    const kwCat = report.categories.find((c) => c.id === 'keywords');
+    const expCat = report.categories.find((c) => c.id === 'experience');
+    const roleCat = report.categories.find((c) => c.id === 'role_alignment');
+
+    // Skills-only required terms must be capped at partial credit and penalized in Experience
+    expect(report.partialKeywords.length).toBeGreaterThanOrEqual(4);
+    expect(kwCat!.earnedPoints).toBeLessThan(20);
+    expect(expCat!.deductions.some((d) => /listed only in Skills/i.test(d.reason))).toBe(true);
+    // Senior JD vs Entry-level/Intern profile triggers seniority gap deduction
+    expect(roleCat!.deductions.some((d) => /Seniority gap/i.test(d.reason))).toBe(true);
+  });
 });

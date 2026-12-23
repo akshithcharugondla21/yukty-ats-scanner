@@ -160,26 +160,24 @@ function evaluateSingleRequirement(
   const hasPracticalOrMultiSectionEvidence =
     matchedInExperienceOrProjects || matchedInSummaryOrEducation || matchedInCerts;
 
-  // If a required hard skill ONLY appears once as "fundamentals/basics" without any summary/experience/project/coursework backing, cap at partial (0.5x)
-  if (
-    req.category === 'required_skill' &&
-    matchedInSkills &&
-    !hasPracticalOrMultiSectionEvidence &&
-    skillsOnlyFundamentals
-  ) {
+  // If a required hard skill ONLY appears in Skills without any summary/experience/project/coursework/cert proof,
+  // apply strict partial credit (0.5x if labeled fundamentals/basics, 0.75x if unsubstantiated listing).
+  if (req.category === 'required_skill' && matchedInSkills && !hasPracticalOrMultiSectionEvidence) {
+    const multiplier = skillsOnlyFundamentals ? 0.5 : 0.75;
     return {
       requirementId: req.id,
       term: req.term,
       category: req.category,
       weight: req.weight,
       status: 'Partial evidence',
-      creditMultiplier: 0.5,
-      earnedWeight: req.weight * 0.5,
+      creditMultiplier: multiplier,
+      earnedWeight: Math.round(req.weight * multiplier * 100) / 100,
       evidenceSnippets,
       matchedLocations: Array.from(matchedLocations),
       jdRequirementContext: req.sourceText,
-      explanation:
-        'Listed only as "fundamentals" in Skills without supporting project, internship, or coursework evidence (capped at 0.5× partial credit).',
+      explanation: skillsOnlyFundamentals
+        ? 'Listed only as "fundamentals" in Skills without supporting project, internship, or coursework evidence (capped at 0.5× partial credit).'
+        : 'Listed only in Skills section without applied demonstration in Experience, Projects, or Coursework (capped at 0.75× credit).',
     };
   }
 

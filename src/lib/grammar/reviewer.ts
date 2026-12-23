@@ -3,20 +3,60 @@ import type { EditableBlock, GrammarIssue, ParsedResume } from '@/lib/types';
 const COMMON_SPELLING_TYPOS: Record<string, string> = {
   teh: 'the',
   recieve: 'receive',
+  recieved: 'received',
   seperate: 'separate',
   occured: 'occurred',
   managment: 'management',
   developement: 'development',
   experiance: 'experience',
+  experince: 'experience',
   acheivement: 'achievement',
+  achievment: 'achievement',
   responsibilty: 'responsibility',
+  responsiblity: 'responsibility',
   postgress: 'PostgreSQL',
   javscript: 'JavaScript',
+  typscript: 'TypeScript',
   pyhton: 'Python',
   documntation: 'documentation',
   databse: 'database',
   enviroment: 'environment',
   maintainance: 'maintenance',
+  definately: 'definitely',
+  accomodate: 'accommodate',
+  programing: 'programming',
+  langauge: 'language',
+  langauges: 'languages',
+  sucess: 'success',
+  sucessful: 'successful',
+  buisness: 'business',
+  commited: 'committed',
+  reponsible: 'responsible',
+  independant: 'independent',
+  knowlege: 'knowledge',
+  skils: 'skills',
+  eduction: 'education',
+  certifcate: 'certificate',
+  refrence: 'reference',
+  projets: 'projects',
+  internshp: 'internship',
+  tecnical: 'technical',
+  framewrok: 'framework',
+  architecure: 'architecture',
+  performace: 'performance',
+  scalabilty: 'scalability',
+  optmized: 'optimized',
+  improvment: 'improvement',
+  collabration: 'collaboration',
+  communcation: 'communication',
+  kubernates: 'Kubernetes',
+  algorithim: 'algorithm',
+  analyis: 'analysis',
+  microservies: 'microservices',
+  authentification: 'authentication',
+  depolyed: 'deployed',
+  implmented: 'implemented',
+  integreated: 'integrated',
 };
 
 const WEAK_VERB_PREFIXES: { pattern: RegExp; betterVerbs: string; reason: string; rewrite: (text: string) => string }[] = [
@@ -62,6 +102,15 @@ const WEAK_VERB_PREFIXES: { pattern: RegExp; betterVerbs: string; reason: string
       return rest ? `Contributed to ${rest.charAt(0).toLowerCase()}${rest.slice(1)}` : text;
     },
   },
+  {
+    pattern: /^(?:Did|Made|Got|Duties\s+included)\s+(.*)$/i,
+    betterVerbs: 'Built / Engineered / Executed $1',
+    reason: 'Colloquial or duty-list opener weakens professional resume impact; use an active engineering/domain verb.',
+    rewrite: (text) => {
+      const rest = text.replace(/^(?:Did|Made|Got|Duties\s+included)\s+/i, '').trim();
+      return rest ? `Executed ${rest.charAt(0).toLowerCase()}${rest.slice(1)}` : text;
+    },
+  },
 ];
 
 const VAGUE_PHRASES: { pattern: RegExp; suggestion: string; explanation: string }[] = [
@@ -94,6 +143,11 @@ const VAGUE_PHRASES: { pattern: RegExp; suggestion: string; explanation: string 
     pattern: /\b(?:various|multiple)\s+(?:tasks|projects|features|issues)\b/i,
     suggestion: 'specific deliverables (name the exact modules, features, or scope)',
     explanation: '"various"/"multiple" is vague; naming concrete deliverables improves recruiter and ATS clarity.',
+  },
+  {
+    pattern: /\b(?:hard[- ]?working|fast learner|quick learner|team player|go[- ]?getter|self[- ]?motivated|detail[- ]?oriented|think outside the box|synergy)\b/i,
+    suggestion: 'demonstrated achievement citing tools and outcomes',
+    explanation: 'Generic cliché self-descriptors score poorly in Grammarly & recruiter reviews compared to concrete evidence.',
   },
   {
     pattern: /\b(?:etc\.?|and more)\b/i,
@@ -168,6 +222,18 @@ export function analyzeGrammarAndWriting(resume: ParsedResume): {
         currentText: fullSummary,
         status: 'pending',
         reason: 'Eliminates trailing sentence fragment and integrates degree credential cleanly without inventing claims.',
+      });
+    }
+    if (/(?:^|\s)(?:I(?:'m|'ve|'ll|'d)?(?=\s|$|[,.])|(?:me|my|mine|myself|we|our|ours)(?=\s|$|[,.]))/i.test(fullSummary)) {
+      issues.push({
+        id: nextId(),
+        issueType: 'Professional Tone / Redundancy',
+        severity: 'medium',
+        exactLocation: `Page ${summarySection.pageStart} · ${summarySection.heading}`,
+        section: 'summary',
+        originalPhrase: fullSummary.slice(0, 120) + (fullSummary.length > 120 ? '...' : ''),
+        suggestedRevision: 'Write Summary in implied third-person professional register without "I", "my", or "we".',
+        explanation: 'First-person pronouns reduce formal resume register and clarity in Grammarly/ATS reviews.',
       });
     }
   }
@@ -299,6 +365,124 @@ export function analyzeGrammarAndWriting(resume: ParsedResume): {
         missingFactPrompt:
           'Optional: replace placeholders with real metrics you measured (e.g., number of routes, test cases, or tables) — ClearMatch never invents numbers.',
       });
+    }
+
+    // Grammarly-style First-person pronouns check (ignores Roman numerals & I/O)
+    const fpMatch =
+      bullet.text.match(/(?:^|\s)(I(?:'m|'ve|'ll|'d)?)(?=\s|$|[,.!])/) ??
+      bullet.text.match(/(?:^|\s)(me|my|mine|myself|we|our|ours)(?=\s|$|[,.!])/i);
+    if (fpMatch) {
+      const token = fpMatch[1];
+      if (!(token === 'I' && /(?:Tier|Phase|Level|Part|Grade)\s+I\b/.test(bullet.text))) {
+        issues.push({
+          id: nextId(),
+          issueType: 'Professional Tone / Redundancy',
+          severity: 'medium',
+          exactLocation: `Page ${bullet.page} · ${bullet.sectionHeading} (${bullet.entryTitle})`,
+          section: bullet.section,
+          targetLineIndex: bullet.lineIndex,
+          originalPhrase: bullet.text,
+          suggestedRevision: 'Remove first-person pronouns ("I", "my", "we") and open directly with an action verb.',
+          explanation: 'Standard resumes omit first-person pronouns for stronger executive conciseness and ATS readability.',
+        });
+      }
+    }
+
+    // Broken spacing before comma/semicolon or multiple internal spaces
+    if (/\S\s+[,;.]|\S {2,}\S/.test(bullet.text)) {
+      issues.push({
+        id: nextId(),
+        issueType: 'Punctuation & Formatting',
+        severity: 'low',
+        exactLocation: `Page ${bullet.page} · ${bullet.sectionHeading}`,
+        section: bullet.section,
+        targetLineIndex: bullet.lineIndex,
+        originalPhrase: bullet.text,
+        suggestedRevision: bullet.text.replace(/\s+([,;.])/g, '$1').replace(/ {2,}/g, ' '),
+        explanation: 'Extra whitespace before punctuation or multiple consecutive spaces detected.',
+      });
+    }
+
+    // Passive voice detection
+    if (/\b(?:was|were)\s+(?:developed|built|created|managed|handled|tested|designed|written|implemented|fixed|deployed|maintained|used)\b/i.test(bullet.text)) {
+      issues.push({
+        id: nextId(),
+        issueType: 'Grammar / Fragment',
+        severity: 'medium',
+        exactLocation: `Page ${bullet.page} · ${bullet.sectionHeading} (${bullet.entryTitle})`,
+        section: bullet.section,
+        targetLineIndex: bullet.lineIndex,
+        originalPhrase: bullet.text,
+        suggestedRevision: 'Rewrite in active voice starting directly with the action verb (e.g., "Engineered..." instead of "Was developed...").',
+        explanation: 'Passive voice obscures personal ownership and lowers Grammarly clarity scores.',
+      });
+    }
+
+    // Lowercase bullet opening check
+    if (/^[a-z]/.test(bullet.text)) {
+      issues.push({
+        id: nextId(),
+        issueType: 'Punctuation & Formatting',
+        severity: 'low',
+        exactLocation: `Page ${bullet.page} · ${bullet.sectionHeading} (${bullet.entryTitle})`,
+        section: bullet.section,
+        targetLineIndex: bullet.lineIndex,
+        originalPhrase: bullet.text,
+        suggestedRevision: bullet.text.charAt(0).toUpperCase() + bullet.text.slice(1),
+        explanation: 'Resume bullet points should consistently begin with a capitalized verb.',
+      });
+    }
+
+    // Run-on / overly long bullet check (>= 30 words)
+    const wc = bullet.text.split(/\s+/).filter(Boolean).length;
+    if (wc >= 30) {
+      issues.push({
+        id: nextId(),
+        issueType: 'Clarity & Conciseness',
+        severity: 'medium',
+        exactLocation: `Page ${bullet.page} · ${bullet.sectionHeading} (${bullet.entryTitle})`,
+        section: bullet.section,
+        targetLineIndex: bullet.lineIndex,
+        originalPhrase: `${wc} words: "${bullet.text.slice(0, 90)}..."`,
+        suggestedRevision: 'Split into two crisp single-sentence bullets or trim filler words to ~12–24 words.',
+        explanation: `Bullet contains ${wc} words; long run-on bullets hurt scannability for both Grammarly clarity checks and recruiters.`,
+      });
+    }
+
+    // Tense consistency check: present tense opening inside a completed past-dated role
+    if (bullet.section === 'experience' || bullet.section === 'internship') {
+      let roleDateLine: string | null = null;
+      for (let idx = bullet.lineIndex - 1; idx >= Math.max(0, bullet.lineIndex - 14); idx--) {
+        const cand = resume.lines[idx];
+        if (!cand) continue;
+        if (cand.isHeading && idx < bullet.lineIndex) break;
+        if (!cand.isBullet && /(?:\b(?:19|20)\d{2}\b|\b(?:Present|Current|Ongoing)\b)/i.test(cand.text)) {
+          roleDateLine = cand.text;
+          break;
+        }
+      }
+      const isCompletedPastRole =
+        roleDateLine !== null &&
+        !/\b(Present|Current|Ongoing)\b/i.test(roleDateLine) &&
+        /\b(?:19|20)\d{2}\b/.test(roleDateLine);
+      if (
+        isCompletedPastRole &&
+        /^(?:Develop|Develops|Build|Builds|Create|Creates|Manage|Manages|Design|Designs|Write|Writes|Test|Tests|Lead|Leads|Work|Works|Implement|Implements|Maintain|Maintains|Developing|Building|Managing|Working|Creating)\b/.test(
+          bullet.text
+        )
+      ) {
+        issues.push({
+          id: nextId(),
+          issueType: 'Tense / Consistency',
+          severity: 'medium',
+          exactLocation: `Page ${bullet.page} · ${bullet.sectionHeading} (${bullet.entryTitle})`,
+          section: bullet.section,
+          targetLineIndex: bullet.lineIndex,
+          originalPhrase: bullet.text,
+          suggestedRevision: 'Use past-tense opening verb for completed prior roles (e.g., "Developed", "Built", "Managed").',
+          explanation: 'Present-tense or progressive ("-ing") opener appears inside a completed historical role.',
+        });
+      }
     }
   }
 

@@ -436,6 +436,50 @@ export function ClearMatchWorkspace({ initialReport }: ClearMatchWorkspaceProps)
                   <div className="rounded-2xl border border-[#f5d061]/30 bg-[#f5d061]/5 px-4 py-3 text-xs leading-relaxed text-[#ffe89e]/90">
                     {report.disclaimer}
                   </div>
+
+                  {(() => {
+                    const gramCat = report.categories.find((c) => c.id === 'grammar');
+                    const kwFound = report.keywordMatches.filter((k) => k.status === 'Found').length;
+                    const kwTotal = report.keywordMatches.length;
+                    const gramPct =
+                      gramCat && gramCat.possiblePoints > 0
+                        ? Math.round((gramCat.earnedPoints / gramCat.possiblePoints) * 100)
+                        : 0;
+                    const kwPct =
+                      kwTotal > 0 ? Math.round((kwFound / kwTotal) * 100) : null;
+
+                    return (
+                      <div className="grid grid-cols-2 gap-3 pt-1">
+                        <div className="rounded-2xl border border-white/10 bg-black/45 p-3.5">
+                          <div className="text-[10px] font-semibold uppercase tracking-[0.18em] text-zinc-400">
+                            Writing Quality
+                          </div>
+                          <div className="mt-1 flex items-baseline justify-between gap-1">
+                            <span className="font-display text-lg font-bold tabular-nums text-white">
+                              {gramPct}%
+                            </span>
+                            <span className="text-[11px] text-zinc-400 tabular-nums">
+                              {report.grammarIssues.length} flag(s)
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="rounded-2xl border border-white/10 bg-black/45 p-3.5">
+                          <div className="text-[10px] font-semibold uppercase tracking-[0.18em] text-zinc-400">
+                            Skill Match Proof
+                          </div>
+                          <div className="mt-1 flex items-baseline justify-between gap-1">
+                            <span className="font-display text-lg font-bold tabular-nums text-[#38bdf8]">
+                              {kwPct !== null ? `${kwPct}%` : 'N/E'}
+                            </span>
+                            <span className="text-[11px] text-zinc-400 tabular-nums">
+                              {kwTotal > 0 ? `${kwFound}/${kwTotal} applied` : 'Resume-only'}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Right: Kinetic Bento Category Cards */}
